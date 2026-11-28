@@ -1,142 +1,60 @@
-# BMI Prediction with Neural Networks in R
+# Predicting BMI without height or weight
 
-A neural-network regression project for predicting Body Mass Index (BMI) without directly using height or weight.
+How closely can a neural network estimate body mass index (BMI) when height and
+weight are unavailable? For my part of a four-person AMS 597 Statistical Computing
+project at Stony Brook University, I trained a neural network in R and compared
+its predictions with a linear regression using body-fat percentage alone.
 
-This repository presents my individual contribution to a four-person **AMS 597 Statistical Computing** team project at Stony Brook University. My work focused on Research Question 3: investigating whether BMI could be predicted from demographic, dietary, exercise, and body-composition features using a Multi-Layer Perceptron neural network.
+![Observed versus predicted BMI on the held-out test set, with the network's error and R²](docs/images/predicted_vs_actual_bmi-1.png)
 
-## Research Question
+The dashed line marks an exact prediction. The network's average absolute error
+was **2.29 BMI units**. A linear regression using body-fat percentage alone
+averaged **2.19** on the same rows. The network tended to underestimate BMI
+at the upper end of the observed range.
 
-**Can BMI be predicted without directly using height or weight?**
+**[Read the analysis and compare both models](analysis/bmi_neural_network.md)** ·
+[View the R code](analysis/bmi_neural_network.Rmd) ·
+[Read the original team report (PDF)](docs/AMS597%20Lifestyle%20Dataset%20Analysis.pdf)
 
-BMI is calculated from height and weight, so both variables were excluded from the predictor set to avoid direct data leakage. The model instead uses available demographic, lifestyle, dietary, exercise, and body-composition variables.
+## How the comparison works
 
-## Technology
+- The dataset has 20,000 rows. A BMI-stratified split reserves 3,999 rows for testing.
+  Both models fit the same random sample of 2,000 training rows.
+- The network uses 33 reviewed predictors. Height, weight, derived BMI and weight
+  measures, and the dietary calorie field flagged as a possible proxy are excluded.
+- Five-fold cross-validation selects the hidden-layer size and weight decay by RMSE.
+  The report gives held-out RMSE, MAE and predictive R² for both models.
+- The results describe one split of this dataset. The source does not establish how
+  body-fat percentage was obtained. Performance in other populations is untested.
 
-**R · caret · nnet · tidyverse · ggplot2 · Neural Networks · Cross-Validation · Regression · Data Visualization**
+## Reproduce the results
 
-## Exploratory Data Analysis
+You need R and Pandoc. The reference run used R 4.6.0 and Pandoc 3.8.3.
+RStudio includes Pandoc and can also knit the notebook interactively.
 
-Before fitting the neural network, I explored relationships between BMI and potential predictors.
+1. Clone the project and enter its directory.
 
-### BMI Distribution by Diet Type
+   ```sh
+   git clone https://github.com/LucasQi/bmi-neural-network-r.git
+   cd bmi-neural-network-r
+   ```
 
-BMI distributions overlap substantially across dietary categories, suggesting that diet type alone does not strongly distinguish BMI levels. However, it may still contribute useful information when combined with other predictors.
+2. Install the R packages once.
 
-![BMI Distribution by Diet Type](docs/images/bmi_by_diet_type.png)
+   ```sh
+   Rscript -e "install.packages(c('caret', 'nnet', 'ggplot2', 'mgcv', 'NeuralNetTools', 'knitr', 'rmarkdown', 'digest'), repos='https://cloud.r-project.org')"
+   ```
 
-### Fat Percentage vs. BMI
+3. Download the public CSV, verify its checksum and render the report.
 
-Body-fat percentage shows a strong positive relationship with BMI. The smoothed GAM curve also suggests that the relationship is not perfectly linear across the full range of observations.
+   ```sh
+   Rscript scripts/fetch_data.R
+   Rscript -e "rmarkdown::render('analysis/bmi_neural_network.Rmd', output_format='github_document')"
+   ```
 
-This nonlinear pattern motivated the use of a neural network, which can model relationships that may not be captured adequately by a simple linear model.
+Open `analysis/bmi_neural_network.md` for the results. To build a local HTML
+version with expandable code, run `Rscript -e "rmarkdown::render('analysis/bmi_neural_network.Rmd')"`.
+The metric and predictor checks run with `Rscript tests/model_checks.R`.
 
-![Fat Percentage vs BMI](docs/images/fat_percentage_vs_bmi.png)
-
-## Methodology
-
-| Step | Description |
-| --- | --- |
-| Target | BMI |
-| Leakage control | Removed height and weight because BMI is directly derived from them |
-| Proxy-variable review | Removed Calories after detecting suspiciously high predictive performance |
-| Categorical features | Converted to dummy variables |
-| Numerical features | Centered and standardized |
-| Model | Multi-Layer Perceptron neural-network regression |
-| Implementation | `caret` with the `nnet` method |
-| Hyperparameter tuning | Hidden-layer size and weight decay |
-| Validation | 5-fold cross-validation |
-| Final evaluation | Held-out test set using R², RMSE, and MAE |
-
-## Neural Network Architecture
-
-The final model uses a feed-forward neural network with dummy-encoded predictors as the input layer, a hidden layer, and a continuous BMI output.
-
-Because categorical predictors expand into multiple dummy variables, the input layer contains many nodes and the full architecture becomes visually dense.
-
-![Neural Network Architecture](docs/images/neural_network_architecture.png)
-
-## Results
-
-The final neural-network model achieved the following performance on the held-out test set:
-
-| Metric | Result |
-| --- | ---: |
-| **R²** | **0.814** |
-| **RMSE** | **2.93 BMI units** |
-| **MAE** | **2.27 BMI units** |
-
-The model explained approximately **81.4% of the variation in BMI**, with predictions typically differing from observed BMI by approximately 2–3 BMI units.
-
-### Predicted vs. Actual BMI
-
-The predicted-versus-actual plot shows a strong relationship between model predictions and observed BMI values across most of the test set.
-
-![Predicted vs Actual BMI](docs/images/predicted_vs_actual_bmi.png)
-
-## My Contribution
-
-My work focused specifically on **Research Question 3** of the team project:
-
-- Conducted exploratory analysis of BMI-related predictors
-- Investigated nonlinear relationships between predictors and BMI
-- Identified and removed potential leakage and proxy variables
-- Prepared categorical and numerical predictors for modeling
-- Implemented neural-network regression using `caret` and `nnet`
-- Tuned hidden units and weight decay using 5-fold cross-validation
-- Evaluated performance using R², RMSE, and MAE
-- Created model and result visualizations
-
-## Repository Structure
-
-```text
-bmi-neural-network-r/
-│
-├── README.md
-├── .gitignore
-├── .gitattributes
-│
-├── analysis/
-│   └── bmi_neural_network.Rmd
-│
-├── data/
-│   └── readme.txt
-│
-└── docs/
-    ├── AMS597 Lifestyle Dataset Analysis.pdf
-    │
-    └── images/
-        ├── bmi_by_diet_type.png
-        ├── fat_percentage_vs_bmi.png
-        ├── neural_network_architecture.png
-        └── predicted_vs_actual_bmi.png
-```
-
-## Collaboration
-
-The original AMS 597 project was completed collaboratively by a four-person team.
-
-This repository highlights my individual contribution to Research Question 3, which focused on neural-network modeling for BMI prediction. The full team report is included in `docs/` for additional project context.
-
-## Dataset
-
-The project uses the Life Style Data dataset published on Kaggle by Jockeroika (2024).
-
-The original dataset contains approximately 20,000 observations covering demographic characteristics, exercise activity, dietary information, and physiological measurements.
-
-## Limitations
-
-The original dataset contained approximately 20,000 observations, but due to limited computational resources, the neural network was trained on a random subset of 2,000 observations.
-
-This reduced training time and made cross-validation more computationally feasible, but it may have limited the model's ability to learn from the full diversity of the dataset. Training on the complete dataset with greater computational resources could potentially improve model stability and predictive performance.
-
-To further reduce computational cost, 5-fold cross-validation was used instead of a more computationally intensive 10-fold procedure.
-
-Neural networks are also less interpretable than traditional regression models, making it more difficult to explain the contribution of individual predictors.
-
-## Future Improvements
-
-Potential extensions include training the neural network on the complete dataset, expanding hyperparameter tuning, comparing the neural network against linear and tree-based regression models, and evaluating performance under alternative feature-selection strategies.
-
-## Disclaimer
-
-This project was completed for academic and educational purposes. The model is intended to demonstrate statistical computing and machine-learning techniques and should not be used for medical diagnosis or health-related decision making.
+The analysis uses Jockeroika's *Life Style Data*. The download script retrieves
+a pinned public copy and verifies it against the course CSV. [Dataset details](data/readme.txt)
