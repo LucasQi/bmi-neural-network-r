@@ -56,3 +56,6 @@ data/Final_data.csv
 .Ruserdata
 .Rproj.user/
 
+
+# Local interactive report
+/analysis/bmi_neural_network.html

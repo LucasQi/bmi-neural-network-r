@@ -1,387 +1,172 @@
 ---
-title: "BMI Prediction with a Neural Network in R"
+title: "Predicting BMI without height or weight"
 author: "Fei Qi"
 output:
   html_document:
     toc: true
     toc_float: true
     theme: flatly
-    code_folding: show
+    code_folding: hide
+  github_document:
+    html_preview: false
 ---
 
 ```{r setup, include=FALSE}
-knitr::opts_chunk$set(
-  echo = TRUE,
-  warning = FALSE,
-  message = FALSE,
-  fig.width = 8,
-  fig.height = 5
-)
-```
-
-# Project Context
-
-This file contains the cleaned portfolio version of my individual contribution to a
-four-person AMS 597 Statistical Computing team project at Stony Brook University.
-
-My contribution focused on Research Question 3: predicting BMI with a neural-network
-regression model while excluding height and weight from the predictor set.
-
-The original team submission should be retained separately as the historical course
-deliverable. This portfolio version isolates Question 3 and corrects the predictor
-exclusion logic so that height and weight are explicitly removed before dummy encoding.
-
-# 1. Libraries
-
-```{r}
-required <- c(
-  "tidyverse",
-  "caret",
-  "nnet",
-  "here",
-  "NeuralNetTools"
-)
-
-new_pkgs <- required[!required %in% installed.packages()[, "Package"]]
-if (length(new_pkgs)) {
-  install.packages(new_pkgs, dependencies = TRUE)
-}
-
-library(tidyverse)
+github_report <- identical(knitr::pandoc_to(), "gfm")
+knitr::opts_chunk$set(echo = !github_report, message = FALSE,
+                      fig.width = 7, fig.height = 4.3, dpi = 120)
+if (github_report) knitr::opts_chunk$set(fig.path = "../docs/images/")
 library(caret)
-library(nnet)
-library(NeuralNetTools)
+library(ggplot2)
+source("model_helpers.R", local = TRUE)
 ```
 
-# 2. Load Data
+This is my contribution to Research Question 3 of the AMS 597 Statistical Computing
+team project at Stony Brook University. I tested how closely a neural network could
+estimate BMI from demographic, exercise, dietary and body-composition measurements.
+A linear regression using body-fat percentage alone provides a point of comparison.
 
-Place the source dataset at `data/Final_data.csv`.
+## Data and training split
 
-```{r}
-set.seed(123)
+The source CSV contains height and weight, which determine BMI, and a calculated
+copy called `BMI_calc`. The model uses an explicit list of 33 reviewed predictors.
+This excludes all three fields, weight-derived features such as `lean_mass_kg`
+and `protein_per_kg`, and the dietary `Calories` field flagged as a possible proxy
+in the course analysis. Exercise calories burned is a separate field.
 
-library(here)
-
-data_path <- here("data", "Final_data.csv")
-
+```{r data}
+data_path <- "../data/Final_data.csv"
 if (!file.exists(data_path)) {
-  stop(
-    "Dataset not found. Place Final_data.csv in the data/ directory before running."
-  )
+  stop("Missing data/Final_data.csv. From the repository root, run Rscript scripts/fetch_data.R.")
 }
+raw <- read.csv(data_path)
+data <- prepare_bmi_data(raw)
 
-data <- read.csv(data_path, header = TRUE)
-
-cat("Raw dimensions:", dim(data), "\n")
-```
-
-# 3. Shared Data Cleaning
-
-The original team project removed leakage variables, redundant engineered features,
-and high-cardinality text fields before modeling.
-
-```{r}
-drop_cols <- c(
-  # Variables derived from / containing Calories_Burned
-  "Burns_Calories_Bin",
-  "expected_burn",
-  "cal_balance",
-  "Burns.Calories..per.30.min._bc",
-
-  # Redundant engineered features
-  "BMI_calc",
-  "cal_from_macros",
-  "pct_carbs",
-  "protein_per_kg",
-  "pct_HRR",
-  "pct_maxHR",
-  "lean_mass_kg",
-
-  # High-cardinality text variables
-  "meal_name",
-  "Name.of.Exercise",
-  "Benefit",
-  "Target.Muscle.Group",
-  "Equipment.Needed",
-  "Workout"
-)
-
-cleaned_data <- data %>%
-  select(-all_of(drop_cols))
-
-cleaned_data$Difficulty.Level <- dplyr::recode(
-  cleaned_data$Difficulty.Level,
-  "Beginner" = 0L,
-  "Intermediate" = 1L,
-  "Advanced" = 2L
-)
-
-cleaned_data$Gender <- ifelse(
-  cleaned_data$Gender == "Male",
-  1L,
-  0L
-)
-
-nominal_cats <- c(
-  "Workout_Type",
-  "meal_type",
-  "diet_type",
-  "cooking_method",
-  "Body.Part",
-  "Type.of.Muscle"
-)
-
-cleaned_data[nominal_cats] <- lapply(
-  cleaned_data[nominal_cats],
-  as.factor
-)
-
-cat("Cleaned dimensions:", dim(cleaned_data), "\n")
-cat("Missing values:", sum(is.na(cleaned_data)), "\n")
-cat("Duplicate rows:", sum(duplicated(cleaned_data)), "\n")
-```
-
-# 4. Train / Test Split
-
-Because BMI is the response variable for this portfolio analysis, the split is created
-with respect to BMI rather than the response used by another team's research question.
-
-```{r}
 set.seed(123)
+train_idx <- as.vector(createDataPartition(data$BMI, p = 0.80, list = FALSE))
+train_raw <- data[train_idx, ]
+test_raw <- data[-train_idx, ]
 
-train_idx <- createDataPartition(
-  cleaned_data$BMI,
-  p = 0.80,
-  list = FALSE
-)
-
-train_raw <- cleaned_data[train_idx, ]
-test_raw  <- cleaned_data[-train_idx, ]
-
-cat("Training rows:", nrow(train_raw), "\n")
-cat("Test rows:", nrow(test_raw), "\n")
+set.seed(123)
+subset_idx <- sample(seq_len(nrow(train_raw)), min(2000L, nrow(train_raw)))
+train_subset <- train_raw[subset_idx, ]
 ```
 
-# 5. Exploratory Data Analysis
+Of the `r format(nrow(data), big.mark = ",")` rows, the BMI-stratified split assigned
+`r format(nrow(train_raw), big.mark = ",")` to training and
+`r format(nrow(test_raw), big.mark = ",")` to the held-out test set. Both models use the
+same random sample of `r format(nrow(train_subset), big.mark = ",")` training rows
+to keep the cross-validation run practical. The exploratory plots use the training partition.
 
-## BMI by Diet Type
+## What the training data show
 
-```{r}
-ggplot(train_raw, aes(x = diet_type, y = BMI, fill = diet_type)) +
-  geom_boxplot() +
+BMI distributions overlap across dietary categories. Body-fat percentage has a
+much stronger relationship with BMI. The smooth curve summarizes that relationship.
+The vertical stack at 35% shows where recorded body-fat values reach their ceiling.
+
+```{r bmi_by_diet_type, fig.alt="Boxplots of BMI overlap across the six diet categories."}
+ggplot(train_raw, aes(x = diet_type, y = BMI)) +
+  geom_boxplot(fill = "#a8cfc8", outlier.alpha = 0.25) +
   coord_flip() +
-  labs(
-    title = "BMI Distribution by Diet Type",
-    x = "Dietary Category",
-    y = "BMI"
-  ) +
-  theme_minimal() +
-  guides(fill = "none")
+  labs(x = "Diet category", y = "BMI (kg/m²)") +
+  theme_minimal(base_size = 13)
 ```
 
-## Fat Percentage vs. BMI
-
-```{r}
+```{r fat_percentage_vs_bmi, fig.alt="Training observations show a positive relationship between body-fat percentage and BMI."}
 ggplot(train_raw, aes(x = Fat_Percentage, y = BMI)) +
-  geom_point(alpha = 0.3) +
-  geom_smooth(method = "gam") +
-  labs(
-    title = "Fat Percentage vs. BMI",
-    x = "Body Fat Percentage",
-    y = "BMI"
-  ) +
-  theme_minimal()
+  geom_point(alpha = 0.12, size = 1, colour = "#42697a") +
+  geom_smooth(method = "gam", formula = y ~ s(x, bs = "cs"), colour = "#a14321") +
+  labs(x = "Body fat (%)", y = "BMI (kg/m²)") +
+  theme_minimal(base_size = 13)
 ```
 
-# 6. Prepare Predictors
+## Fit and tune the models
 
-BMI is calculated directly from height and weight, so both are explicitly excluded.
-`Calories` is also removed because the original analysis found that it behaved as a
-strong proxy and produced suspiciously high predictive performance.
+The encoder learns category levels from the 2,000 fitting rows. Within each of
+five cross-validation folds, `caret` filters near-zero-variance predictors and
+estimates centering and scaling from that fold's training rows. It selects the
+hidden-layer size and weight decay with the lowest mean validation RMSE, then
+refits on the full fitting sample.
 
-```{r}
-q3_drop <- c(
-  "Height..m.",
-  "Weight..kg.",
-  "Calories"
-)
+```{r fit}
+train_x <- train_subset[predictors]
+categorical <- vapply(train_x, is.character, logical(1))
+train_x[categorical] <- lapply(train_x[categorical], factor)
+encoder <- dummyVars(~ ., data = train_x, fullRank = TRUE)
+x_fit <- data.frame(predict(encoder, newdata = train_x))
+x_test <- data.frame(predict(encoder, newdata = test_raw[predictors]))
 
-q3_train <- train_raw %>%
-  select(-any_of(q3_drop))
-
-q3_test <- test_raw %>%
-  select(-any_of(q3_drop))
-
-stopifnot(!"Height..m." %in% names(q3_train))
-stopifnot(!"Weight..kg." %in% names(q3_train))
-stopifnot(!"Calories" %in% names(q3_train))
-```
-
-## Dummy Encoding
-
-```{r}
-dummy_model <- dummyVars(
-  BMI ~ .,
-  data = q3_train,
-  fullRank = TRUE
-)
-
-x_train <- predict(
-  dummy_model,
-  newdata = q3_train
-)
-
-x_test <- predict(
-  dummy_model,
-  newdata = q3_test
-)
-
-train_nn <- data.frame(
-  BMI = q3_train$BMI,
-  x_train
-)
-
-test_nn <- data.frame(
-  BMI = q3_test$BMI,
-  x_test
-)
-
-cat("Model predictor count:", ncol(train_nn) - 1, "\n")
-```
-
-# 7. Neural Network Tuning
-
-A one-hidden-layer neural network is trained with the `nnet` method through `caret`.
-Five-fold cross-validation evaluates combinations of hidden-layer size and weight decay.
-
-The original project trained the neural network on a 2,000-row subset to reduce
-computational cost; that design is retained here for comparability.
-
-```{r}
-set.seed(123)
-
-subset_idx <- sample(
-  seq_len(nrow(train_nn)),
-  min(2000, nrow(train_nn))
-)
-
-train_subset <- train_nn[subset_idx, ]
-
-ctrl <- trainControl(
-  method = "cv",
-  number = 5
-)
-
-grid <- expand.grid(
-  size = c(3, 5, 7),
-  decay = c(0.1, 0.5)
-)
-
+grid <- expand.grid(size = c(3, 5, 7), decay = c(0.1, 0.5))
 nn_model <- train(
-  BMI ~ .,
-  data = train_subset,
-  method = "nnet",
-  trControl = ctrl,
-  tuneGrid = grid,
-  preProcess = c("nzv", "center", "scale"),
-  linout = TRUE,
-  trace = FALSE,
-  maxit = 1000,
-  MaxNWts = 5000
+  x = x_fit, y = train_subset$BMI, method = "nnet",
+  trControl = trainControl(method = "cv", number = 5, allowParallel = FALSE),
+  tuneGrid = grid, metric = "RMSE", preProcess = c("nzv", "center", "scale"),
+  linout = TRUE, trace = FALSE, maxit = 1000, MaxNWts = 5000
 )
-
-nn_model$bestTune
+fat_model <- lm(BMI ~ Fat_Percentage, data = train_subset)
 ```
 
-# 8. Predictor Importance
+The selected network has **`r nn_model$bestTune$size` hidden units** and
+**weight decay `r nn_model$bestTune$decay`**.
 
-`varImp()` is used to describe relative predictor importance. These scores should not
-be interpreted as statistical significance tests.
+## Held-out performance
 
-```{r}
-importance <- varImp(nn_model)
-
-plot(
-  importance,
-  top = 10,
-  main = "Top 10 Predictors of BMI"
+```{r evaluation}
+nn_pred <- predict(nn_model, newdata = x_test)
+fat_pred <- predict(fat_model, newdata = test_raw["Fat_Percentage"])
+results <- rbind(
+  "Neural network" = score_bmi(test_raw$BMI, nn_pred),
+  "Body-fat-only linear regression" = score_bmi(test_raw$BMI, fat_pred)
 )
+knitr::kable(results, digits = c(2, 2, 3), col.names = c("RMSE", "MAE", "R²"))
 ```
 
-# 9. Held-Out Test Evaluation
+RMSE and MAE are in BMI units (kg/m²). MAE is the average absolute prediction
+error. Test R² is one minus the ratio of squared prediction error to the sum of
+squared deviations from the observed test mean. Both models use the same test rows.
 
-```{r}
-nn_pred <- predict(
-  nn_model,
-  newdata = test_nn
-)
-
-results <- data.frame(
-  RMSE = RMSE(nn_pred, test_nn$BMI),
-  MAE  = MAE(nn_pred, test_nn$BMI),
-  R2   = R2(nn_pred, test_nn$BMI)
-)
-
-print(results)
+```{r predicted_vs_actual_bmi, fig.alt="Predicted BMI against observed BMI on the test set. The dashed diagonal marks exact agreement."}
+ggplot(data.frame(Actual = test_raw$BMI, Predicted = nn_pred),
+       aes(x = Actual, y = Predicted)) +
+  geom_point(alpha = 0.22, size = 1.2, colour = "#315d72") +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "#a14321") +
+  coord_fixed(xlim = range(c(test_raw$BMI, nn_pred)), ylim = range(c(test_raw$BMI, nn_pred))) +
+  labs(title = "How closely did the network predict BMI?",
+       subtitle = sprintf("%s test rows  |  MAE %.2f  |  RMSE %.2f  |  R² %.3f",
+                          format(nrow(test_raw), big.mark = ","), results$MAE[1],
+                          results$RMSE[1], results$R2[1]),
+       x = "Observed BMI (kg/m²)", y = "Predicted BMI (kg/m²)") +
+  theme_minimal(base_size = 13)
 ```
 
-## Actual vs. Predicted BMI
+## What the network used
 
-```{r}
-ggplot(
-  data.frame(
-    Actual = test_nn$BMI,
-    Predicted = nn_pred
-  ),
-  aes(x = Actual, y = Predicted)
-) +
-  geom_point(alpha = 0.4) +
-  geom_abline(
-    slope = 1,
-    intercept = 0,
-    linetype = "dashed"
-  ) +
-  labs(
-    title = "Neural Network: Predicted vs. Actual BMI",
-    subtitle = paste(
-      "Test R²:",
-      round(results$R2, 3)
-    ),
-    x = "Actual BMI",
-    y = "Predicted BMI"
-  ) +
-  theme_minimal()
+The importance ranking summarizes the fitted network weights. It measures relative
+contribution within this model. Causal effects cannot be inferred from these scores.
+
+```{r importance, fig.alt="Body-fat percentage ranks highest among the network inputs, followed by proteins and carbohydrates."}
+plot(varImp(nn_model), top = 10, main = "Top 10 predictors of BMI")
 ```
 
-# 10. Optional Architecture Visualization
-
-With many dummy-encoded predictors, the fitted network diagram can become visually
-dense. It is included for completeness but is not the primary interpretation tool.
-
-```{r}
-plotnet(
-  nn_model$finalModel,
-  max_sp = TRUE
-)
+```{r neural_network_architecture, fig.height=8, fig.width=10, fig.alt="Fitted connections from the encoded inputs to three hidden units and one BMI output."}
+NeuralNetTools::plotnet(nn_model$finalModel, max_sp = TRUE, cex_val = 0.55)
 ```
 
-# 11. Final Model Summary
+## Interpretation and limits
 
-```{r}
-cat("=== FINAL MODEL SUMMARY ===\n")
-cat("Method         : Neural Network Regression\n")
-cat("Test R²        :", round(results$R2, 3), "\n")
-cat(sprintf("Test RMSE      : %.2f BMI units\n", results$RMSE))
-cat(sprintf("Test MAE       : %.2f BMI units\n", results$MAE))
+Both models have similar RMSE. The linear model has the lower MAE on this split.
+The network tends to underestimate BMI toward the upper end of the observed range.
+Its performance assumes that body-fat percentage is available at prediction time.
+The dataset does not establish how well either model would transfer to another
+population or whether body-fat percentage was measured independently of BMI.
+The held-out results describe an academic exercise on one dataset.
+
+## Reproduction environment
+
+```{r versions, echo=FALSE}
+packages <- c("caret", "nnet", "ggplot2", "mgcv", "NeuralNetTools", "knitr", "rmarkdown")
+versions <- vapply(packages, function(pkg) as.character(packageVersion(pkg)), character(1))
+knitr::kable(data.frame(Software = c("R", "Pandoc", packages),
+                        Version = c(as.character(getRversion()),
+                                    as.character(rmarkdown::pandoc_version()), versions)))
 ```
-
-# Limitations
-
-- Neural-network training uses 2,000 observations rather than the full training set.
-- Neural networks are less interpretable than linear regression models.
-- Variable-importance scores describe relative contribution, not causal effects or
-  statistical significance.
-- Fat percentage is a body-composition measurement, so the model should be described as
-  excluding height and weight rather than as using only lifestyle and dietary features.
-- Results should be regenerated from this cleaned portfolio version before publishing
-  updated performance metrics.
